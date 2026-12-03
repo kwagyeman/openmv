@@ -335,6 +335,7 @@ static d2_renderbuffer *gpu_rbuffer;
 static int gpu_rbuffer_index;
 static int gpu_count;
 static d2_s32 gpu_antialiasing;
+static bool gpu_aa;
 
 // Sets up the GPU to draw into gpu_dst_img (from gpu_tex_img), for a new batch.
 static void omv_gpu_setup(void) {
@@ -346,10 +347,14 @@ static void omv_gpu_setup(void) {
     OMV_GPU_CHECK_ERROR(err);
 
     // Replace the pixels, without anti-aliasing, which would show the edges between them.
-    OMV_GPU_CHECK_ERROR(d2_setantialiasing(dev, 0));
+    OMV_GPU_CHECK_ERROR(d2_setantialiasing(dev, gpu_aa));
     OMV_GPU_CHECK_ERROR(d2_setalpha(dev, 255));
     OMV_GPU_CHECK_ERROR(d2_setalphamode(dev, d2_am_constant));
-    OMV_GPU_CHECK_ERROR(d2_setblendmode(dev, d2_bm_one, d2_bm_zero));
+    if (gpu_aa) {
+        OMV_GPU_CHECK_ERROR(d2_setblendmode(dev, d2_bm_alpha, d2_bm_one_minus_alpha));
+    } else {
+        OMV_GPU_CHECK_ERROR(d2_setblendmode(dev, d2_bm_one, d2_bm_zero));
+    }
 
     if (gpu_tex_img) {
         image_t *tex = gpu_tex_img;
@@ -380,7 +385,7 @@ static void omv_gpu_flush(void) {
     gpu_rbuffer = gpu_rbuffers[gpu_rbuffer_index];
 }
 
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias) {
     // Only RGB565 images are drawn into, from RGB565 or GRAYSCALE textures.
     if ((dst_img->pixfmt != PIXFORMAT_RGB565) ||
         (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
@@ -391,6 +396,7 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
 
     gpu_dst_img = dst_img;
     gpu_tex_img = tex_img;
+    gpu_aa = antialias;
     gpu_rbuffers[0] = d2_getrenderbuffer(dev, 0);
     gpu_rbuffers[1] = d2_getrenderbuffer(dev, 1);
     gpu_rbuffer_index = 0;
@@ -421,7 +427,7 @@ static inline bool omv_gpu_in_range(float x, float y) {
     return (fabsf(x) < GPU_MAX_COORD) && (fabsf(y) < GPU_MAX_COORD);
 }
 
-void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
+void omv_gpu_draw_triangle(const float *xyz, const float *uv, uint32_t aa) {
     float x0 = xyz[0], y0 = xyz[1], x1 = xyz[3], y1 = xyz[4], x2 = xyz[6], y2 = xyz[7];
     if (!omv_gpu_in_range(x0, y0) || !omv_gpu_in_range(x1, y1) || !omv_gpu_in_range(x2, y2)) {
         return;
@@ -459,15 +465,20 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
     // Triangles are drawn clockwise on the screen (y down).
     d2_point px1 = (d2_point) lrintf(x1 * 16.0f), py1 = (d2_point) lrintf(y1 * 16.0f);
     d2_point px2 = (d2_point) lrintf(x2 * 16.0f), py2 = (d2_point) lrintf(y2 * 16.0f);
+    // With anti-aliasing, the edges that aren't anti-aliased are shared (edge i is from corner i
+    // to i + 1). Without it, no edge is: the GPU draws shapes a little larger, so they overlap.
+    d2_u32 shared = gpu_aa ? (~aa & 7) : 0;
     if (det > 0.0f) {
-        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px1, py1, px2, py2, 0));
+        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px1, py1, px2, py2, shared));
     } else {
-        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px2, py2, px1, py1, 0));
+        // Corners 0, 2, 1: edges 2, 1, 0.
+        shared = ((shared >> 2) & 1) | (shared & 2) | ((shared & 1) << 2);
+        OMV_GPU_CHECK_ERROR(d2_rendertri(dev, px0, py0, px2, py2, px1, py1, shared));
     }
     omv_gpu_next();
 }
 
-void omv_gpu_fill_quad(const float *xy, uint32_t color) {
+void omv_gpu_fill_quad(const float *xy, uint32_t color, uint32_t aa) {
     d2_point p[8];
     for (int i = 0; i < 4; i++) {
         if (!omv_gpu_in_range(xy[i * 2], xy[(i * 2) + 1])) {
@@ -481,10 +492,13 @@ void omv_gpu_fill_quad(const float *xy, uint32_t color) {
 
     // Quads are drawn clockwise on the screen (y down).
     float cross = ((xy[2] - xy[0]) * (xy[5] - xy[1])) - ((xy[3] - xy[1]) * (xy[4] - xy[0]));
+    d2_u32 shared = gpu_aa ? (~aa & 15) : 0;
     if (cross > 0.0f) {
-        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], 0));
+        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], shared));
     } else {
-        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[6], p[7], p[4], p[5], p[2], p[3], 0));
+        // Corners 0, 3, 2, 1: edges 3, 2, 1, 0.
+        shared = ((shared >> 3) & 1) | ((shared >> 1) & 2) | ((shared << 1) & 4) | ((shared << 3) & 8);
+        OMV_GPU_CHECK_ERROR(d2_renderquad(dev, p[0], p[1], p[6], p[7], p[4], p[5], p[2], p[3], shared));
     }
     omv_gpu_next();
 }

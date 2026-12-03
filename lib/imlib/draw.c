@@ -5532,7 +5532,7 @@ static void imlib_draw_3d_sort(uint16_t *keys, const float *depth, int n, float 
 
 int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
                        int w, int h, const float *view, float focal, const float *invalid, float max_jump,
-                       bool clear) {
+                       bool clear, bool antialias) {
     if ((w < 2) || (h < 2) || (((w - 1) * (h - 1)) > 0xFFFF)) {
         return -1;
     }
@@ -5543,7 +5543,7 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     // The points in the virtual camera (x, y in pixels, z in mm, 0 if not drawn), the
     // distance of each drawn cell, the order of the cells, the bucket counts, the cells.
     size_t size = (n * 3 * sizeof(float)) + (cells * sizeof(float)) + (cells * sizeof(uint32_t)) +
-                  (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) + (cells * sizeof(uint16_t));
+                  (IMLIB_DRAW_3D_DEPTH_BUCKETS * sizeof(uint32_t)) + (cells * sizeof(uint16_t)) + cells;
     uint8_t *buf = uma_malloc(size, UMA_MAYBE);
     if (!buf) {
         return -2;
@@ -5554,6 +5554,9 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     uint32_t *order = (uint32_t *) (depth + cells);
     uint32_t *count = order + cells;
     uint16_t *keys = (uint16_t *) (count + IMLIB_DRAW_3D_DEPTH_BUCKETS);
+    // Per cell: bit 0 drawn, bit 1 clockwise on the screen (for anti-aliasing).
+    uint8_t *flags = (uint8_t *) (keys + cells);
+    memset(flags, 0, cells);
 
     // Transform and project the points.
     bool check = (invalid != NULL);
@@ -5608,12 +5611,16 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
             z_max = fmaxf(z_max, z);
             depth[drawn] = z;
             keys[drawn++] = (y * (w - 1)) + x;
+
+            const float *pa = proj + (a * 3), *pb = proj + (b * 3), *pc = proj + (c * 3), *pd = proj + (d * 3);
+            float area = ((pd[0] - pa[0]) * (pc[1] - pb[1])) - ((pd[1] - pa[1]) * (pc[0] - pb[0]));
+            flags[(y * (w - 1)) + x] = 1 | ((area > 0.0f) << 1);
         }
     }
 
     imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
 
-    if (omv_gpu_begin(dst_img, tex_img, clear)) {
+    if (omv_gpu_begin(dst_img, tex_img, clear, antialias)) {
         uma_free(buf);
         return -1;
     }
@@ -5628,13 +5635,24 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
         const float *ta = uv + (a * 2), *tb = uv + (b * 2);
         const float *tc = uv + (c * 2), *td = uv + (d * 2);
 
+        // A side is a silhouette (anti-aliased) if the cell next to it isn't drawn or faces
+        // the other way (a fold). The diagonal never is.
+        uint32_t top = 0, left = 0, right = 0, bottom = 0;
+        if (antialias) {
+            uint8_t f = flags[cell];
+            top = (y == 0) || (flags[cell - (w - 1)] != f);
+            bottom = (y == (h - 2)) || (flags[cell + (w - 1)] != f);
+            left = (x == 0) || (flags[cell - 1] != f);
+            right = (x == (w - 2)) || (flags[cell + 1] != f);
+        }
+
         float xyz0[9] = { pa[0], pa[1], pa[2], pb[0], pb[1], pb[2], pc[0], pc[1], pc[2] };
         float uv0[6] = { ta[0], ta[1], tb[0], tb[1], tc[0], tc[1] };
-        omv_gpu_draw_triangle(xyz0, uv0);
+        omv_gpu_draw_triangle(xyz0, uv0, top | (left << 2));
 
         float xyz1[9] = { pb[0], pb[1], pb[2], pd[0], pd[1], pd[2], pc[0], pc[1], pc[2] };
         float uv1[6] = { tb[0], tb[1], td[0], td[1], tc[0], tc[1] };
-        omv_gpu_draw_triangle(xyz1, uv1);
+        omv_gpu_draw_triangle(xyz1, uv1, right | (bottom << 1));
     }
 
     int ret = omv_gpu_end();
@@ -5643,7 +5661,7 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
 }
 
 int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
-                      float focal, const float *values, const uint16_t *palette, bool clear) {
+                      float focal, const float *values, const uint16_t *palette, bool clear, bool antialias) {
     if (n > 0xFFFF) {
         return -1;
     }
@@ -5689,7 +5707,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
 
     imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
 
-    if (omv_gpu_begin(dst_img, NULL, clear)) {
+    if (omv_gpu_begin(dst_img, NULL, clear, antialias)) {
         uma_free(buf);
         return -1;
     }
@@ -5724,17 +5742,23 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
             b = COLOR_RGB565_TO_B8(pixel);
         }
 
-        // The faces that face the virtual camera: at most one per axis.
+        // The faces that face the virtual camera: at most one per axis (vis: 1, -1 or 0).
+        int vis[3];
         for (int k = 0; k < 3; k++) {
-            float s;
-            if (eye[k] > (p[k] + half)) {
-                s = 1.0f;
-            } else if (eye[k] < (p[k] - half)) {
-                s = -1.0f;
-            } else {
+            vis[k] = (eye[k] > (p[k] + half)) ? 1 : ((eye[k] < (p[k] - half)) ? -1 : 0);
+        }
+
+        for (int k = 0; k < 3; k++) {
+            if (!vis[k]) {
                 continue;
             }
+            float s = vis[k];
             int a = (k + 1) % 3, bb = (k + 2) % 3;
+            // An edge is the cube's outline (anti-aliased) unless the face next to it is drawn.
+            uint32_t aa = 0;
+            if (antialias) {
+                aa = (vis[bb] != -1) | ((vis[a] != 1) << 1) | ((vis[bb] != 1) << 2) | ((vis[a] != -1) << 3);
+            }
             float q[8];
             for (int j = 0; j < 4; j++) {
                 float x = c[0] + (s * axis[k][0]) + (loop[j][0] * axis[a][0]) + (loop[j][1] * axis[bb][0]);
@@ -5745,7 +5769,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
                 q[(j * 2) + 1] = cy + ((focal * y) / z);
             }
             float l = light[k];
-            omv_gpu_fill_quad(q, ((int) (r * l) << 16) | ((int) (g * l) << 8) | (int) (b * l));
+            omv_gpu_fill_quad(q, ((int) (r * l) << 16) | ((int) (g * l) << 8) | (int) (b * l), aa);
         }
     }
 

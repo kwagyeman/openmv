@@ -203,7 +203,7 @@ int omv_gpu_draw_image(image_t *src_img,
 static nema_cmdlist_t gpu_cl;
 static image_t *gpu_dst_img;
 
-int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
+int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias) {
     if (((dst_img->pixfmt != PIXFORMAT_RGB565) && (dst_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
         (tex_img && (tex_img->pixfmt != PIXFORMAT_RGB565) && (tex_img->pixfmt != PIXFORMAT_GRAYSCALE))) {
         return -1;
@@ -241,9 +241,9 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
     if (tex_img) {
         nema_bind_src_tex((uintptr_t) tex_img->data, tex_img->w, tex_img->h,
                           omv_gpu_pixfmt(tex_img->pixfmt), -1, NEMA_FILTER_BL);
-        nema_set_blend_blit(NEMA_BL_SRC);
+        nema_set_blend_blit(antialias ? NEMA_BL_SIMPLE : NEMA_BL_SRC);
     } else {
-        nema_set_blend_fill(NEMA_BL_SRC);
+        nema_set_blend_fill(antialias ? NEMA_BL_SIMPLE : NEMA_BL_SRC);
     }
 
     nema_enable_aa(false, false, false, false);
@@ -252,12 +252,14 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear) {
     return 0;
 }
 
-void omv_gpu_draw_triangle(const float *xyz, const float *uv) {
+void omv_gpu_draw_triangle(const float *xyz, const float *uv, uint32_t aa) {
+    nema_enable_aa(aa & 1, (aa >> 1) & 1, (aa >> 2) & 1, (aa >> 2) & 1);
     nema_blit_tri_uv(xyz[0], xyz[1], xyz[2], xyz[3], xyz[4], xyz[5], xyz[6], xyz[7], xyz[8],
                      uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
 }
 
-void omv_gpu_fill_quad(const float *xy, uint32_t color) {
+void omv_gpu_fill_quad(const float *xy, uint32_t color, uint32_t aa) {
+    nema_enable_aa(aa & 1, (aa >> 1) & 1, (aa >> 2) & 1, (aa >> 3) & 1);
     nema_fill_quad_f(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5], xy[6], xy[7],
                      nema_rgba((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 255));
 }

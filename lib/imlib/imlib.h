@@ -1446,15 +1446,17 @@ void imlib_draw_image(image_t *dst_img,
 // at uv (the points' texture coordinates, in pixels): a quad between each 4 neighbours. Cells
 // aren't drawn with a point whose z is *invalid (if not NULL) or nearer than 10 mm to the
 // virtual camera, or if max_jump > 0, across depth steps (of the points' z) larger than
-// max_jump times their nearest point.
+// max_jump times their nearest point. With antialias, the surface's silhouette is anti-aliased.
 int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
                        int w, int h, const float *view, float focal, const float *invalid, float max_jump,
-                       bool clear);
+                       bool clear, bool antialias);
 // Draws n cubes of size mm (centers are x, y, z mm), back to front, the sides that face the
 // virtual camera, shaded by how much they face it. If values isn't NULL, each cube's value
-// (0 to 1) picks its color in palette (256 RGB565 colors), otherwise cubes are gray.
+// (0 to 1) picks its color in palette (256 RGB565 colors), otherwise cubes are gray. With
+// antialias, each cube's outline is anti-aliased (which shows between cubes that touch, so
+// dense grids of cubes are better drawn without it).
 int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
-                      float focal, const float *values, const uint16_t *palette, bool clear);
+                      float focal, const float *values, const uint16_t *palette, bool clear, bool antialias);
 #endif
 void imlib_flood_fill(image_t *img, int x, int y,
                       float seed_threshold, float floating_threshold,

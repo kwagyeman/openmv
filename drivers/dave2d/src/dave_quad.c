@@ -188,7 +188,7 @@ static d2_s32 d2_renderquad_intern( d2_devicedata *handle, d2_contextdata *ctx, 
    {
       d2_triedge_setup_intern( &edge[0], x1, y1, dx1, dy1, bR1 );
       control |= D2C_LIM1THRESHOLD;
-      edge[0].start += D2_FIX16(1) / 2;
+      edge[0].start += D2_SHARED_EDGE_START;
    }
    else
    {
@@ -207,7 +207,7 @@ static d2_s32 d2_renderquad_intern( d2_devicedata *handle, d2_contextdata *ctx, 
    {
       d2_triedge_setup_intern( &edge[1], x2, y2, dx2, dy2, bR2 );
       control |= D2C_LIM2THRESHOLD;
-      edge[1].start += D2_FIX16(1) / 2;
+      edge[1].start += D2_SHARED_EDGE_START;
    }
    else
    {
@@ -226,7 +226,7 @@ static d2_s32 d2_renderquad_intern( d2_devicedata *handle, d2_contextdata *ctx, 
    {
       d2_triedge_setup_intern( &edge[2], x3, y3, dx3, dy3, bR3 );
       control |= D2C_LIM3THRESHOLD;
-      edge[2].start += D2_FIX16(1) / 2;
+      edge[2].start += D2_SHARED_EDGE_START;
    }
    else
    {
@@ -245,7 +245,7 @@ static d2_s32 d2_renderquad_intern( d2_devicedata *handle, d2_contextdata *ctx, 
    {
       d2_triedge_setup_intern( &edge[3], x4, y4, dx4, dy4, bR4 );
       control |= D2C_LIM4THRESHOLD;
-      edge[3].start += D2_FIX16(1) / 2;
+      edge[3].start += D2_SHARED_EDGE_START;
    }
    else
    {

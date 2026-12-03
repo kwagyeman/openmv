@@ -50,6 +50,10 @@
 /* Macro: D2_FIX16(x)
  * integer to n:16 fixedpoint conversion */
 #define D2_FIX16(x)     ((x) << 16)                         /* PRQA S 4131 */ /* $Misra: #PERF_ARITHMETIC_SHIFT_LEFT $*/
+/* OpenMV: a shared edge is moved out by 1/256 pixel, so a pixel exactly on an edge shared by two
+ * shapes is drawn by both (each shape's edge is rounded on its own, so it could be drawn by
+ * neither, leaving a hole). */
+#define D2_SHARED_EDGE_START  ((D2_FIX16(1) / 2) + (D2_FIX16(1) / 256))
 
 /* Macro: D2_INT16(x)
 n:16 to integer conversion */

@@ -81,7 +81,7 @@ while True:
 
     t0 = time.ticks_us()
     surface_view.draw_surface(points, uv, texture, view(t * 40, 30 + 25 * math.sin(t / 2), (0, 0, 1000), 650),
-                              focal=FOCAL, clear=True)
+                              focal=FOCAL, cull=True, clear=True)
     t1 = time.ticks_us()
     # Near is 1 (red), far is 0 (blue): the cubes' distance from the viewer, along its z axis.
     galaxy = view(t * 25, 35, (0, 0, 0), 800)

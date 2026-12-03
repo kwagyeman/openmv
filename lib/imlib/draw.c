@@ -5532,7 +5532,7 @@ static void imlib_draw_3d_sort(uint16_t *keys, const float *depth, int n, float 
 
 int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
                        int w, int h, const float *view, float focal, const float *invalid, float max_jump,
-                       bool clear, bool antialias) {
+                       bool cull, bool clear, bool antialias) {
     if ((w < 2) || (h < 2) || (((w - 1) * (h - 1)) > 0xFFFF)) {
         return -1;
     }
@@ -5606,14 +5606,18 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
                 continue;
             }
 
+            // A cell is seen from behind if it's mirrored on the screen.
+            const float *pa = proj + (a * 3), *pb = proj + (b * 3), *pc = proj + (c * 3), *pd = proj + (d * 3);
+            float area = ((pd[0] - pa[0]) * (pc[1] - pb[1])) - ((pd[1] - pa[1]) * (pc[0] - pb[0]));
+            if (cull && (area <= 0.0f)) {
+                continue;
+            }
+
             float z = (za + zb + zc + zd) * 0.25f;
             z_min = fminf(z_min, z);
             z_max = fmaxf(z_max, z);
             depth[drawn] = z;
             keys[drawn++] = (y * (w - 1)) + x;
-
-            const float *pa = proj + (a * 3), *pb = proj + (b * 3), *pc = proj + (c * 3), *pd = proj + (d * 3);
-            float area = ((pd[0] - pa[0]) * (pc[1] - pb[1])) - ((pd[1] - pa[1]) * (pc[0] - pb[0]));
             flags[(y * (w - 1)) + x] = 1 | ((area > 0.0f) << 1);
         }
     }

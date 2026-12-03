@@ -76,4 +76,23 @@ void omv_gpu_draw_triangle(const float *xyz, const float *uv, uint32_t aa);
 // A convex quad: xy are x, y (in pixels of dst_img) of its 4 corners, around it, filled
 // with color (0xRRGGBB).
 void omv_gpu_fill_quad(const float *xy, uint32_t color, uint32_t aa);
+
+// For the GPUs' drivers: a triangle's corner, x, y in pixels of the image drawn into, z (its
+// distance), and u, v in texels.
+typedef struct {
+    float x, y, z, u, v;
+} omv_gpu_vertex_t;
+
+// Whether an edge must be split (only depending on the edge, so that triangles that share it
+// split it the same way), and draws a triangle that doesn't need to be.
+typedef bool (*omv_gpu_split_edge_t) (const omv_gpu_vertex_t *a, const omv_gpu_vertex_t *b);
+typedef void (*omv_gpu_render_t) (const omv_gpu_vertex_t *c0, const omv_gpu_vertex_t *c1,
+                                  const omv_gpu_vertex_t *c2, uint32_t aa);
+
+// Draws a triangle with render, split at the middle of the edges where split_edge is true
+// (with perspective correct z and u, v), a limited number of times. The new edges inside it
+// aren't anti-aliased, and nothing off dst_img is drawn (or split).
+void omv_gpu_split_triangle(const omv_gpu_vertex_t *c0, const omv_gpu_vertex_t *c1, const omv_gpu_vertex_t *c2,
+                            uint32_t aa, const image_t *dst_img, omv_gpu_split_edge_t split_edge,
+                            omv_gpu_render_t render);
 #endif // __OMV_GPU_H__

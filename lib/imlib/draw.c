@@ -5660,6 +5660,23 @@ int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, 
     return ret ? -1 : 0;
 }
 
+// Cubes on a grid of their size are found by their grid position (x, y, z) in a hash table
+// of mask + 1 entries (cube index + 1, 0 if empty).
+static uint32_t imlib_draw_voxels_hash(int32_t x, int32_t y, int32_t z, uint32_t mask) {
+    return (((uint32_t) x * 73856093u) ^ ((uint32_t) y * 19349663u) ^ ((uint32_t) z * 83492791u)) & mask;
+}
+
+static bool imlib_draw_voxels_find(const int32_t *table, uint32_t mask, const int32_t *grid,
+                                   int32_t x, int32_t y, int32_t z) {
+    for (uint32_t h = imlib_draw_voxels_hash(x, y, z, mask); table[h]; h = (h + 1) & mask) {
+        const int32_t *g = grid + ((table[h] - 1) * 3);
+        if ((g[0] == x) && (g[1] == y) && (g[2] == z)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
                       float focal, const float *values, const uint16_t *palette, bool clear, bool antialias) {
     if (n > 0xFFFF) {
@@ -5707,7 +5724,48 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
 
     imlib_draw_3d_sort(keys, depth, drawn, z_min, z_max, order, count);
 
+    // Cubes that touch on a grid of their size (from the first cube) don't draw the faces
+    // between them, nor anti-alias the edges where they meet (grid is their grid position, or
+    // INT32_MIN if they're off the grid), found through a hash table.
+    int32_t *grid = NULL, *table = NULL;
+    uint32_t mask = 15;
+    float inv_size = 1.0f / size;
+    if (n > 1) {
+        while (mask < (2 * n)) {
+            mask = (mask << 1) | 1;
+        }
+        grid = uma_malloc((n * 3 * sizeof(int32_t)) + ((mask + 1) * sizeof(int32_t)), UMA_MAYBE);
+    }
+
+    // Without the memory for it, every cube is drawn on its own.
+    if (grid) {
+        table = grid + (n * 3);
+        memset(table, 0, (mask + 1) * sizeof(int32_t));
+        for (int i = 0; i < n; i++) {
+            int32_t *g = grid + (i * 3);
+            g[0] = INT32_MIN;
+            float q[3];
+            bool on = true;
+            for (int k = 0; k < 3; k++) {
+                float f = (centers[(i * 3) + k] - centers[k]) * inv_size;
+                q[k] = roundf(f);
+                on = on && (fabsf(f - q[k]) < 0.01f) && (fabsf(q[k]) < 1e6f);
+            }
+            if (on && !imlib_draw_voxels_find(table, mask, grid, q[0], q[1], q[2])) {
+                g[0] = q[0];
+                g[1] = q[1];
+                g[2] = q[2];
+                uint32_t h = imlib_draw_voxels_hash(g[0], g[1], g[2], mask);
+                while (table[h]) {
+                    h = (h + 1) & mask;
+                }
+                table[h] = i + 1;
+            }
+        }
+    }
+
     if (omv_gpu_begin(dst_img, NULL, clear, antialias)) {
+        uma_free(grid);
         uma_free(buf);
         return -1;
     }
@@ -5754,10 +5812,31 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
             }
             float s = vis[k];
             int a = (k + 1) % 3, bb = (k + 2) % 3;
-            // An edge is the cube's outline (anti-aliased) unless the face next to it is drawn.
+            const int32_t *pos = grid ? (grid + (v * 3)) : NULL;
+            bool on = pos && (pos[0] != INT32_MIN);
+            int32_t step[3] = { 0, 0, 0 };
+            step[k] = vis[k];
+            // A face against another cube isn't drawn.
+            if (on && imlib_draw_voxels_find(table, mask, grid, pos[0] + step[0], pos[1] + step[1], pos[2] + step[2])) {
+                continue;
+            }
+            // An edge is the cube's outline (anti-aliased) unless the face next to it is drawn,
+            // or another cube touches it (next to the face, or next to and in front of it).
             uint32_t aa = 0;
             if (antialias) {
-                aa = (vis[bb] != -1) | ((vis[a] != 1) << 1) | ((vis[bb] != 1) << 2) | ((vis[a] != -1) << 3);
+                static const int8_t edge[4][2] = { { 2, -1 }, { 1, 1 }, { 2, 1 }, { 1, -1 } };
+                for (int j = 0; j < 4; j++) {
+                    int axis = (edge[j][0] == 1) ? a : bb, dir = edge[j][1];
+                    bool outline = vis[axis] != dir;
+                    if (outline && on) {
+                        int32_t d[3] = { 0, 0, 0 };
+                        d[axis] = dir;
+                        outline = !imlib_draw_voxels_find(table, mask, grid, pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]) &&
+                                  !imlib_draw_voxels_find(table, mask, grid, pos[0] + d[0] + step[0], pos[1] + d[1] + step[1],
+                                                          pos[2] + d[2] + step[2]);
+                    }
+                    aa |= outline << j;
+                }
             }
             float q[8];
             for (int j = 0; j < 4; j++) {
@@ -5774,6 +5853,7 @@ int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size,
     }
 
     int ret = omv_gpu_end();
+    uma_free(grid);
     uma_free(buf);
     return ret ? -1 : 0;
 }

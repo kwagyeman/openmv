@@ -202,6 +202,13 @@ int omv_gpu_draw_image(image_t *src_img,
 // The command list of the triangles or quads being drawn (omv_gpu_begin to omv_gpu_end).
 static nema_cmdlist_t gpu_cl;
 static image_t *gpu_dst_img;
+static bool gpu_textured;
+static uint32_t gpu_color;
+
+// Triangles and quads larger than about 3000x3000 pixels are silently not drawn (the GPU's
+// fixed point edge equations overflow), so edges longer than this (|dx| + |dy| in pixels) are
+// split at their middle (omv_gpu_split_triangle).
+#define GPU_SPLIT_LENGTH    (2048.0f)
 
 int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias) {
     if (((dst_img->pixfmt != PIXFORMAT_RGB565) && (dst_img->pixfmt != PIXFORMAT_GRAYSCALE)) ||
@@ -249,19 +256,73 @@ int omv_gpu_begin(image_t *dst_img, image_t *tex_img, bool clear, bool antialias
     nema_enable_aa(false, false, false, false);
     nema_tri_cull(NEMA_CULL_NONE);
     gpu_dst_img = dst_img;
+    gpu_textured = tex_img != NULL;
     return 0;
 }
 
+static void omv_gpu_render_triangle(const omv_gpu_vertex_t *c0, const omv_gpu_vertex_t *c1,
+                                    const omv_gpu_vertex_t *c2, uint32_t aa) {
+    nema_enable_aa(aa & 1, (aa >> 1) & 1, (aa >> 2) & 1, (aa >> 2) & 1);
+    if (gpu_textured) {
+        nema_blit_tri_uv(c0->x, c0->y, c0->z, c1->x, c1->y, c1->z, c2->x, c2->y, c2->z,
+                         c0->u, c0->v, c1->u, c1->v, c2->u, c2->v);
+    } else {
+        nema_fill_triangle_f(c0->x, c0->y, c1->x, c1->y, c2->x, c2->y, gpu_color);
+    }
+}
+
+// Whether an edge is split. It only depends on the edge, so triangles that share it split it
+// the same way.
+static inline bool omv_gpu_split_edge(const omv_gpu_vertex_t *a, const omv_gpu_vertex_t *b) {
+    return (fabsf(b->x - a->x) + fabsf(b->y - a->y)) > GPU_SPLIT_LENGTH;
+}
+
+// Whether a shape's corners (x, y, every stride floats) have an edge to split.
+static inline bool omv_gpu_split_shape(const float *p, int n, int stride) {
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        if ((fabsf(p[i * stride] - p[j * stride]) + fabsf(p[(i * stride) + 1] - p[(j * stride) + 1])) > GPU_SPLIT_LENGTH) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void omv_gpu_draw_triangle(const float *xyz, const float *uv, uint32_t aa) {
+    if (omv_gpu_split_shape(xyz, 3, 3)) {
+        omv_gpu_vertex_t c[3];
+        for (int i = 0; i < 3; i++) {
+            c[i] = (omv_gpu_vertex_t) {
+                xyz[i * 3], xyz[(i * 3) + 1], xyz[(i * 3) + 2], uv[i * 2], uv[(i * 2) + 1]
+            };
+        }
+        omv_gpu_split_triangle(&c[0], &c[1], &c[2], aa, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        return;
+    }
+
     nema_enable_aa(aa & 1, (aa >> 1) & 1, (aa >> 2) & 1, (aa >> 2) & 1);
     nema_blit_tri_uv(xyz[0], xyz[1], xyz[2], xyz[3], xyz[4], xyz[5], xyz[6], xyz[7], xyz[8],
                      uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
 }
 
 void omv_gpu_fill_quad(const float *xy, uint32_t color, uint32_t aa) {
+    uint32_t rgba = nema_rgba((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 255);
+
+    // A quad with a long edge is drawn as two triangles, split until they're small enough.
+    if (omv_gpu_split_shape(xy, 4, 2)) {
+        omv_gpu_vertex_t c[4];
+        for (int i = 0; i < 4; i++) {
+            c[i] = (omv_gpu_vertex_t) {
+                xy[i * 2], xy[(i * 2) + 1], 1.0f, 0.0f, 0.0f
+            };
+        }
+        gpu_color = rgba;
+        omv_gpu_split_triangle(&c[0], &c[1], &c[2], aa & 3, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        omv_gpu_split_triangle(&c[0], &c[2], &c[3], (aa >> 1) & 6, gpu_dst_img, omv_gpu_split_edge, omv_gpu_render_triangle);
+        return;
+    }
+
     nema_enable_aa(aa & 1, (aa >> 1) & 1, (aa >> 2) & 1, (aa >> 3) & 1);
-    nema_fill_quad_f(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5], xy[6], xy[7],
-                     nema_rgba((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 255));
+    nema_fill_quad_f(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5], xy[6], xy[7], rgba);
 }
 
 int omv_gpu_end(void) {
